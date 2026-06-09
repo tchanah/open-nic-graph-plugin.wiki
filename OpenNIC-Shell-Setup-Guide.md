@@ -27,12 +27,6 @@ Add this alias to `~/.bashrc` instead:
 alias setup-vivado='source /tools/Xilinx/Vivado/2021.1/settings64.sh'
 ```
 
-Then activate it per session:
-
-```bash
-setup-vivado
-```
-
 ### 1.2 Conda
 
 If conda is installed, disable auto-activation of the base environment to avoid interference:
@@ -121,7 +115,7 @@ The build script must be run from the `script/` subdirectory — it uses `[file 
 For a 2-port build (required for loopback testing):
 
 ```bash
-#setup-vivado
+# Ensure Vivado is sourced first: setup-vivado
 cd ~/research/open-nic-shell/script
 
 nohup vivado -mode batch \
