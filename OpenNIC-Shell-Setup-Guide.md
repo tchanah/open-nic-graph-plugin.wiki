@@ -245,7 +245,8 @@ Two interfaces should appear — `ens4f0` (PF0, QSFP0) and `ens4f1` (PF1, QSFP1)
 Verify both are up and have carrier:
 
 ```bash
-ip link show | grep -E "ens4f"
+ip link show | grep -E "onic|ens"
+# On this machine the interfaces are ens4f0 and ens4f1 — names may differ on other setups
 cat /sys/class/net/ens4f0/carrier   # expect: 1
 cat /sys/class/net/ens4f1/carrier   # expect: 1
 ```
@@ -328,8 +329,8 @@ cd ~/research/open-nic-driver && make clean && make
 ### Ping fails with `Destination Host Unreachable`
 ARP is not resolving. Both interfaces must be in separate network namespaces — see [Part 6.1](#61-why-a-network-namespace-is-required). Without namespace isolation, the kernel short-circuits ARP replies internally and they never traverse the FPGA.
 
-### Ping shows 0% loss but packets sent, 100% packet loss (no replies)
-The ARP resolved (possibly via static entry) but ICMP replies are being routed internally. This is the same root cause as above — use the namespace approach from [Part 6.2](#62-run-the-test).
+### Ping sends packets but receives no replies (100% packet loss, no errors)
+ARP resolved but ICMP replies are being routed internally by the kernel — same root cause as above. Use the namespace approach from [Part 6.2](#62-run-the-test).
 
 ### After loading the driver, the system hangs and requires a hard reset
 The FPGA was programmed via JTAG but the system was not warm rebooted before loading the driver. The PCIe state is unstable. Hard reset, reprogram the FPGA via JTAG, then `sudo reboot` before loading the driver.
