@@ -1,12 +1,15 @@
 # OpenNIC Graph Plugin — Wiki
 
-Welcome to the wiki for the OpenNIC Graph Plugin project. This plugin extends the [OpenNIC Shell](https://github.com/Xilinx/open-nic-shell) with in-network graph data extraction for the graph challenge workload.
+Welcome to the wiki for the OpenNIC Graph Plugin project. This plugin extends the [OpenNIC Shell](https://github.com/Xilinx/open-nic-shell) with in-network graph data extraction for the graph challenge workload: on the RX/ingress path it extracts each IPv4 packet's fields, drops the original, and aggregates many compact records into host-bound `0x88B5` frames via QDMA C2H.
+
+**Status:** v2 (record `version 0x02` — adds TTL, total length, TCP flags, with FloatingEncoder-compressed ports) — built and hardware-verified on Alveo U250.
 
 ## Pages
 
 | Page | Description |
 |------|-------------|
 | [OpenNIC Shell Setup Guide](OpenNIC-Shell-Setup-Guide) | Full guide: building the default OpenNIC Shell, installing the driver, and validating with a 2-port loopback test on Xilinx Alveo U250 |
+| [Graph Plugin Testing Guide](Graph-Plugin-Testing-Guide) | Testing the graph plugin end-to-end: cocotb simulation, build, bring-up, and the hardware aggregation + field-extraction tests |
 
 ## Hardware
 
