@@ -59,9 +59,62 @@ cd ~/research/open-nic-graph-plugin/box_250mhz/tb
 make                 # build + run all tests   (make clean to reset)
 ```
 
-**Expect `TESTS=5 PASS=5`** — TX pass-through + 200-packet aggregation (byte-exact
-vs the v2 golden model, across idle/backpressure combos) + ARP/ICMP filtering.
+**Expect `TESTS=10 PASS=10`** — TX pass-through + 200-packet aggregation (byte-exact
+vs the v2 golden model, across idle/backpressure combos) + ARP/ICMP filtering +
+the line-rate drop-path and sustained-throughput tests below.
 Test packets vary TTL/flags and span ports below/above 1023.
+
+### Throughput / drop-path validation
+
+The plugin is built to run **at line rate** (512b × 250 MHz = 128 Gb/s). Two things
+matter: (a) the record-FIFO **`drop_count`** accounting is correct when overwhelmed,
+and (b) the extract/aggregate datapath actually *sustains* real 100GbE traffic
+drop-free. Two cocotb tests cover both **without any FPGA**.
+
+**`run_test_overflow` — drop accounting.** A record is dropped (and counted) only
+when one arrives while the 512-deep FIFO is full, which needs the C2H drain to fall
+behind. This test pushes 2000 min-size IPv4 packets **back-to-back (1 record/cycle)**
+while starving the C2H sink (ready 1-in-16) so the FIFO overflows, then asserts:
+
+- **conservation** — `delivered_records + drop_count == sent` (the counter is exact,
+  neither over- nor under-counting),
+- `drop_count > 0` (overflow really happened) and the drops-seen flag tracks it,
+- delivered records are an **in-order, bit-exact subsequence** of the golden set (the
+  FIFO preserves order; overflow only removes records, never corrupts them).
+
+**`run_test_sustained` ×4 — datapath throughput against an *ideal* sink.** With the
+C2H sink never stalled, the only thing that can drop a record is the aggregator's own
+overhead — records pop from the FIFO only during `ST_FILL`, so each frame has a fixed
+no-pop gap (`ST_PREP` + `ST_DRAIN`). Because the aggregator emits **one 16-byte record
+per packet regardless of size**, an S-byte packet still occupies `ceil(S/64)` beats, so
+the record rate is `1 / ceil(S/64)` per cycle. That puts the **break-even at the
+single-beat (min-size) boundary**, confirmed empirically:
+
+| Case | Packet | Input rate | Result |
+|------|--------|-----------|--------|
+| `min64_ifg`  | 64 B + IFG (real 100GbE min-size) | ~0.6 rec/cyc | **0 drops** ✅ |
+| `min64_full` | 64 B, gap-free (harder than the wire) | 1.0 rec/cyc | drops (intrinsic ceiling) |
+| `pkt128`     | 128 B (2 beats), gap-free | 0.5 rec/cyc | **0 drops**, byte-exact |
+| `pkt256`     | 256 B (4 beats), gap-free | 0.25 rec/cyc | **0 drops**, byte-exact |
+
+Takeaway: **the datapath sustains real 100GbE line rate drop-free**, including min-size
+once the Ethernet inter-frame gap is accounted for; any payload-bearing packet (≥2
+beats) halves the record rate or better and drains with large margin. Only a *gap-free*
+flood of true min-size frames — harder than the wire can deliver — outruns the drain,
+and even then `drop_count` stays exact.
+
+> **Why this is a *sim* test, not "replay a huge pcap at line rate from the host":**
+> the plugin is on the **RX/ingress** path, so the only traffic source in our
+> back-to-back loopback is the host (`H2C → QSFP1 TX → cable → QSFP0 RX`). The host
+> **cannot** source 128 Gb/s with scapy + the onic kernel driver (`sendp` ≈ <1 Gb/s).
+> The reference design (Han et al., arXiv 2409.07374) reached ~95 Gb/s only with
+> **DPDK** feeding an FPGA in pass-through, replaying ~512 B-avg CAIDA traces — and
+> even they never empirically stress the overflow path. Two **hardware** follow-ons
+> (both run on our single U250 — no second FPGA; the two QSFP ports give sender +
+> receiver via loopback) remain open: **(1)** DPDK + Xilinx QDMA PMD replaying a pcap
+> (Pktgen-DPDK / TRex) to reproduce the ~95 Gb/s throughput number, and **(2)** an
+> in-FPGA AXI-Stream packet generator muxed into the aggregator RX input to force
+> true-128 Gb/s overflow on silicon.
 
 ---
 
