@@ -109,12 +109,12 @@ and even then `drop_count` stays exact.
 > **cannot** source 128 Gb/s with scapy + the onic kernel driver (`sendp` ≈ <1 Gb/s).
 > The reference design (Han et al., arXiv 2409.07374) reached ~95 Gb/s only with
 > **DPDK** feeding an FPGA in pass-through, replaying ~512 B-avg CAIDA traces — and
-> even they never empirically stress the overflow path. Two **hardware** follow-ons
-> (both run on our single U250 — no second FPGA; the two QSFP ports give sender +
-> receiver via loopback) remain open: **(1)** DPDK + Xilinx QDMA PMD replaying a pcap
-> (Pktgen-DPDK / TRex) to reproduce the ~95 Gb/s throughput number, and **(2)** an
-> in-FPGA AXI-Stream packet generator muxed into the aggregator RX input to force
-> true-128 Gb/s overflow on silicon.
+> even they never empirically stress the overflow path. The **DPDK high-rate path is
+> now implemented** ([Part 5](#part-5-dpdk-high-rate-load-test) — line rate at ≥512 B,
+> drop-free). The one remaining hardware follow-on (single U250, no second FPGA) is an
+> **in-FPGA AXI-Stream packet generator** muxed into the aggregator RX input to force
+> true-128 Gb/s **min-size** overflow on silicon — the only regime the host feed can't
+> reach.
 
 ---
 
@@ -194,6 +194,64 @@ sudo ./graph_dump.py -f /tmp/graph_agg.pcap       # one-line summary per frame
 
 ---
 
+## Part 5: DPDK high-rate load test
+
+The functional tests (Part 4) use scapy and top out far below line rate. To drive
+the plugin at **100 GbE line rate** on hardware — and to replay arbitrary datasets
+with **no FPGA rebuild** — feed QDMA H2C with **DPDK + the Xilinx QDMA PMD** (the
+approach of Han et al., arXiv 2409.07374). Both PFs are DPDK-owned; the two QSFP
+ports are cabled back-to-back, so one U250 is sender *and* receiver:
+
+```
+pktgen TX (PF0) → CMAC0 → QSFP0 ==loop== QSFP1 → CMAC1 RX
+   → graph plugin (extract+aggregate) → QDMA C2H → PF1 RX (pktgen)
+```
+
+**Full reproducible build + run procedure** (deps, DPDK + patched PMD, pktgen,
+`pcimem` register init, every gotcha) is on its own page:
+**[DPDK Load-Generation Setup](DPDK-Load-Generation-Setup)** (helper:
+`test/onic_dpdk_reinit.sh`; terse repo copy: `test/DPDK_LOADGEN.md`). The stock QDMA
+PMD does **not** work — OpenNIC needs the `Xilinx/open-nic-dpdk` patch set (H2C/C2H
+descriptor adaptation) plus manual steering/CMAC-enable register writes that `onic`
+normally does.
+
+### 5.1 Bandwidth vs packet size (measured 2026-06-26, single U250)
+
+pktgen built-in generator (`set 0 size N`), single H2C queue. Every size:
+aggregation **exactly 91:1**, `Errors 0/0`, `drop_count=0` — the plugin
+extracts+aggregates **at line rate, drop-free**.
+
+| Packet size | Max Tx (Mpps) | Throughput (L2) | Limited by |
+|-------------|---------------|-----------------|------------|
+| 64 B (pcap replay) | 33.0 | ~17 Gbps | host packet-rate |
+| 128 B | 44.8 | ~46 Gbps | host packet-rate (~44.8 Mpps gen ceiling) |
+| 512 B | 23.9 | **~98 Gbps** | **line rate** |
+| 1024 B | 12.2 | **~99.6 Gbps** | **line rate** |
+| 1500 B | 8.38 | **~100 Gbps** | **line rate** |
+
+**Crossover ≈ 260 B:** packets ≥ ~260 B saturate the 100 G CMAC; smaller ones are
+host **feed-rate** (descriptor-rate) limited at ~44.8 Mpps. So small-packet shortfall
+is a host limit, not the plugin (sim Part 1 already clears the datapath to line rate).
+At the paper's **512 B we reach ~98 Gbps** (vs their ~94). The only way to push true
+**min-size** at line rate is the in-FPGA generator follow-on.
+
+### 5.2 Replay a real trace
+
+Raw-IP (`DLT_RAW`) captures must be Ethernet-encapsulated first
+(`test/pcap_prep.py`), then assigned to a pktgen port with `-s 0:<slice.pcap>`.
+A small slice is enough — pktgen loops it. Verified: the 60 GB
+anonymized-scan trace replayed end-to-end, records bit-exact, `drop_count=0`.
+Capture the returned `0x88B5` frames (pktgen `enable 1 capture`) and decode with
+`graph_dump.py` / `graph_pcap_verify.py`.
+
+### 5.3 Functional reality check (no DPDK)
+
+`test/run_pcap_test.sh` replays an encapsulated slice over the **onic kernel driver**
+(scapy rate) and verifies records vs the sent pcap — use it to confirm a new dataset
+extracts correctly before the DPDK rate run.
+
+---
+
 ## Troubleshooting
 
 | Symptom | Cause / fix |
@@ -205,3 +263,6 @@ sudo ./graph_dump.py -f /tmp/graph_agg.pcap       # one-line summary per frame
 | `bad version` / wrong fields | Bitfile/host-script version mismatch — rebuild or update `test/`. |
 | scapy kerberos/smb load errors | **Harmless** (crypto version); Ether/IP/TCP/UDP work. |
 | System hangs after `insmod` | Programmed but not warm-rebooted first → unstable PCIe. Hard reset, reprogram, `sudo reboot`, then load driver. |
+| DPDK: first pktgen run loops, next run shows no Port-1 RX | vfio reset on app exit wiped OpenNIC's steering/CMAC regs. Re-run `test/onic_dpdk_reinit.sh` before **every** launch. |
+| DPDK: TX climbs but Port-1 RX stays 0 | Steering not programmed (or stock unpatched PMD). Apply the `open-nic-dpdk` patches + run the `pcimem` init; see `test/DPDK_LOADGEN.md`. |
+| `pcimem` readback `0xFFFFFFFF` | BAR2 memory decode off. Unbind the PF from vfio, `setpci -s <bdf> COMMAND=0x02`, then poke (the reinit script does this). |
