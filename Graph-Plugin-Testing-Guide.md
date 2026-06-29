@@ -15,20 +15,44 @@ one host-bound `0x88B5` frame. TX path and `box_322mhz` stay pass-through.
 network → CMAC RX → extract → aggregate → QDMA C2H → host (EtherType 0x88B5)
 ```
 
-### v2 record (16 B per IPv4 packet)
-```
-srcIP(4) dstIP(4) | ports(3) | proto(1) TTL(1) totalLen(2 BE) tcpFlags(1)
-ports = two 12-bit FloatingEncoder codes: byte8=src[11:4] byte9={src[3:0],dst[11:8]} byte10=dst[7:0]
-```
-- **FloatingEncoder:** `value = mantissa(10b) << (exp(2b)*2)` — exact ≤1023, floored above.
-- Ports zeroed unless `IHL==5 & TCP/UDP`; `tcpFlags` zeroed unless `IHL==5 & TCP`. Non-IPv4 → no record.
+### v2 record — 16 B per IPv4 packet
 
-### Output frame (`0x88B5`)
-```
-0..13 Eth hdr | 14..15 count K | 16..19 drop_count | 20..23 frame_seq
-24 flags (bit0 partial, bit1 drops) | 25 version(0x02) | 26..31 reserved | 32.. K×16 B records
-```
-K ≤ 91 (full = 1488 B); flushes at 91 records or idle timeout.
+| Bytes | Field | Size | Notes |
+|-------|-------|------|-------|
+| 0–3 | `srcIP` | 4 | IPv4 source |
+| 4–7 | `dstIP` | 4 | IPv4 dest |
+| 8–10 | `srcPort`+`dstPort` | 3 | two 12-bit FloatingEncoder codes packed |
+| 11 | `proto` | 1 | IP protocol (6=TCP, 17=UDP, …) |
+| 12 | `TTL` | 1 | IPv4 TTL |
+| 13–14 | `totalLen` | 2 | IP total length (BE) |
+| 15 | `tcpFlags` | 1 | TCP flag byte (0 unless TCP & IHL=5) |
+
+Packed ports: `byte8=src[11:4]`, `byte9={src[3:0],dst[11:8]}`, `byte10=dst[7:0]`.
+FloatingEncoder `value = mantissa(10b) << (exp(2b)*2)` — exact ≤1023, floored above.
+Ports zeroed unless `IHL==5 & TCP/UDP`; `tcpFlags` unless `IHL==5 & TCP`. Non-IPv4 → no record.
+
+### Output frame (`0x88B5`) — 32 B prefix + K × 16 B records
+
+Slot 0 — link header (bytes 0–15):
+
+| Bytes | Field | Size |
+|-------|-------|------|
+| 0–5 | Eth dst MAC | 6 |
+| 6–11 | Eth src MAC | 6 |
+| 12–13 | EtherType (`0x88B5`) | 2 |
+| 14–15 | record count **K** (BE) | 2 |
+
+Slot 1 — status descriptor (bytes 16–31):
+
+| Bytes | Field | Size |
+|-------|-------|------|
+| 16–19 | `drop_count` (BE) | 4 |
+| 20–23 | `frame_seq` (BE) | 4 |
+| 24 | `flags` (bit0 partial, bit1 drops) | 1 |
+| 25 | `version` (`0x02`) | 1 |
+| 26–31 | reserved (zero) | 6 |
+
+Records start at byte 32 (record *k* at `32 + 16k`). `K ≤ 91` (full = 1488 B); flushes at 91 records or idle timeout.
 
 ---
 
