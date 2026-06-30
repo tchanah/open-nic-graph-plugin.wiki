@@ -21,7 +21,7 @@ pktgen TX (PF0 17:00.0) → QDMA H2C → CMAC0 → QSFP0 ==loop== QSFP1 → CMAC
 - OpenNIC shell `-num_cmac_port 2 -num_phys_func 2` + graph plugin, programmed,
   warm-rebooted. PFs `0000:17:00.0` / `0000:17:00.1`. PCIe Gen3 x16.
 - Ubuntu 20.04, QSFP ports cabled back-to-back (carrier up on both).
-- `sudo apt-get install -y build-essential libnuma-dev libpcap-dev pkg-config python3-pyelftools ninja-build`
+- `sudo apt install -y build-essential libnuma-dev libpcap-dev pkg-config python3-pyelftools ninja-build`
 - `pip3 install --user meson ninja && hash -r`
 
 > **Caveat — IOMMU off** on this host. We use vfio-pci **no-IOMMU** mode (set in the
@@ -109,19 +109,34 @@ quit
 ```
 Decode: `./graph_dump.py -f port-1-*.pcap -v | head` → `version=2`, `drop_count=0`, records.
 
-## Results (2026-06-26)
+## Results (2026-06-26 synthetic / 2026-06-29 CAIDA pcap)
 
-| Size | Max Tx (Mpps) | Throughput | Limited by |
-|------|---------------|-----------|------------|
-| 64 B | 33.0 | ~17 Gbps | host packet-rate |
-| 128 B | 44.8 | ~46 Gbps | host packet-rate |
-| 512 B | 23.9 | **~98 Gbps** | line rate |
-| 1024 B | 12.2 | **~99.6 Gbps** | line rate |
-| 1500 B | 8.38 | **~100 Gbps** | line rate |
+Sizes match arXiv:2409.07374 Table I. **Synthetic** = pktgen built-in generator (`set 0 size N`).
+**CAIDA pcap** = CAIDA Equinix-Chicago 2022-01-02 anonymized trace, 5 000-packet slice,
+zero-padded to fixed sizes per the paper methodology. All CAIDA runs: `drop_count=0`,
+`version=0x02`, agg ratio exactly **91:1**, `Errors 0/0`. Port-1 captures (one per size):
+`test/results/graph_slice_out_<size>.pcap` — decode with `./graph_dump.py -f <file> -v | head`.
 
-Crossover ≈ 260 B: ≥260 B saturates the 100 G CMAC; smaller is host feed-rate limited
-(~44.8 Mpps single queue). To raise the min-size rate, scale **multiple H2C queues**
-(OpenNIC `numq>1` + matching pktgen queues) — keep traffic on the real ingress path.
+Paper = arXiv:2409.07374 Han et al., U280 FPGA, CAIDA Equinix-Chicago 2016, same zero-pad methodology.
+
+| Size   | Synth pps   | Synth Gbps | CAIDA pps   | CAIDA Gbps | Agg ratio | Paper pps  | Paper Gbps |
+|--------|------------|-----------|------------|-----------|-----------|-----------|-----------|
+| 64 B   | 33,000,000 | 17.0      | 33,202,720 | 17.0      | 91:1      | 41,210,656 | 27.7      |
+| 128 B  | 44,800,000 | 45.9      | 33,339,712 | 34.1      | 91:1      | 39,790,209 | 47.4      |
+| 256 B  | 37,461,184 | 76.7      | 28,583,648 | 58.6      | 91:1      | 35,098,591 | 77.7      |
+| 512 B  | 23,900,000 | **98.0**  | 19,855,136 | 81.4      | 91:1      | 22,428,831 | 94.2      |
+| 1024 B | 12,200,000 | **99.9**  | 12,160,768 | **99.7**  | 91:1      | 11,447,680 | 95.8      |
+| 1518 B | 8,234,624  | **100.0** | 8,228,096  | **99.8**  | 91:1      | 7,746,182  | 95.4      |
+
+**Synthetic crossover ≈ 260 B**: ≥260 B saturates the 100 G CMAC; smaller is host feed-rate
+limited (~44.8 Mpps single queue peak). **CAIDA pcap crossover ≈ 1024 B**: pcap replay reads
+each packet from the preloaded mbuf pool, adding per-packet memory-bandwidth overhead that
+shifts the line-rate crossover right. At ≥1024 B both modes converge to line rate (< 1 Gbps
+apart). The 512 B CAIDA result (81.4 Gbps) is confirmed across two independent runs (< 0.1%
+variance) — not measurement noise.
+
+To raise small-packet rate, scale **multiple H2C queues** (`numq>1` + matching pktgen queues)
+— keep traffic on the real ingress path.
 
 ## Troubleshooting
 
