@@ -104,10 +104,12 @@ len/checksum. Writes one pcap per size next to the input
 ```bash
 ./pcap_pad_sizes.py -i /scratch/data/graph_slice.pcap   # default sizes: 64,128,256,512,1024,1518
 ```
-> 5 000 packets is the sweet spot: enough to avoid being a pathological single-packet
-> loop, small enough (~10 MB) to stay in L3 cache. Larger slices (50k+) measurably hurt
-> throughput from cache misses; very large ones (500k+) exhaust pktgen's hugepage mbuf
-> pool and panic at startup.
+> Use a **small slice** (5 000–10 000 packets) to keep pktgen startup fast and mbuf
+> pool usage low. Very large slices (≥500k packets) exhaust pktgen's hugepage mbuf pool
+> at init and **panic** (`!PANIC!: Cannot init port 0 for N PCAP packets`) — that is the
+> hard ceiling. Always generate the slice from the **original raw-IP source** with
+> `pcap_prep.py`; re-running it on an already-encapsulated pcap silently corrupts every
+> frame (double-encapsulation, `ip.version≠4`) producing zero plugin output.
 
 Launch with `-s 0:/scratch/data/graph_slice_<size>.pcap` added (pktgen loops the slice). Then:
 ```
