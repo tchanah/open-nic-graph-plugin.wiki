@@ -97,7 +97,19 @@ Raw-IP (`DLT_RAW`) traces need Ethernet encapsulation first:
 cd ~/research/open-nic-graph-plugin/test
 ./pcap_prep.py -i /scratch/data/<trace>.pcap -o /scratch/data/graph_slice.pcap -n 5000
 ```
-Launch with `-s 0:/scratch/data/graph_slice.pcap` added (pktgen loops the slice). Then:
+**Fixed-size sweep (per arXiv:2409.07374):** CAIDA traces are header-only (anonymized,
+no payload) — pad each packet with zeros to the target frame size, recomputing IP
+len/checksum. Writes one pcap per size next to the input
+(`graph_slice_64.pcap` … `graph_slice_1518.pcap`):
+```bash
+./pcap_pad_sizes.py -i /scratch/data/graph_slice.pcap   # default sizes: 64,128,256,512,1024,1518
+```
+> 5 000 packets is the sweet spot: enough to avoid being a pathological single-packet
+> loop, small enough (~10 MB) to stay in L3 cache. Larger slices (50k+) measurably hurt
+> throughput from cache misses; very large ones (500k+) exhaust pktgen's hugepage mbuf
+> pool and panic at startup.
+
+Launch with `-s 0:/scratch/data/graph_slice_<size>.pcap` added (pktgen loops the slice). Then:
 ```
 enable 1 capture
 enable 0 pcap
