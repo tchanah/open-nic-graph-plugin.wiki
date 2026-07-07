@@ -2,8 +2,8 @@
 
 End-to-end testing of the **graph aggregator plugin** — sim, build, bring-up, hardware
 functional + high-rate tests. Assumes the base environment from the
-[OpenNIC Shell Setup Guide](OpenNIC-Shell-Setup-Guide). **Record format: v2**
-(`version 0x02`). Per-script detail: `box_250mhz/tb/README.md`, `test/README.md`.
+[OpenNIC Shell Setup Guide](OpenNIC-Shell-Setup-Guide). **Record format: v3**
+(`version 0x03`). Per-script detail: `box_250mhz/tb/README.md`, `test/README.md`.
 
 ## What the plugin does
 
@@ -15,23 +15,23 @@ one host-bound `0x88B5` frame. TX path and `box_322mhz` stay pass-through.
 network → CMAC RX → extract → aggregate → QDMA C2H → host (EtherType 0x88B5)
 ```
 
-### v2 record — 16 B per IPv4 packet
+### v3 record — 32 B per IPv4 packet
 
 | Bytes | Field | Size | Notes |
 |-------|-------|------|-------|
-| 0–3 | `srcIP` | 4 | IPv4 source |
-| 4–7 | `dstIP` | 4 | IPv4 dest |
-| 8–10 | `srcPort`+`dstPort` | 3 | two 12-bit FloatingEncoder codes packed |
-| 11 | `proto` | 1 | IP protocol (6=TCP, 17=UDP, …) |
-| 12 | `TTL` | 1 | IPv4 TTL |
-| 13–14 | `totalLen` | 2 | IP total length (BE) |
-| 15 | `tcpFlags` | 1 | TCP flag byte (0 unless TCP & IHL=5) |
+| 0–7 | `REC_FIXED` | 8 | fixed `MsgHdr` tag `0x8100FD00_00000001` (big-endian) |
+| 8–15 | `srcIP` | 8 | IPv4 right-aligned in a 64-bit field (high 4 bytes 0) for gmap |
+| 16–23 | `dstIP` | 8 | IPv4 right-aligned in a 64-bit field |
+| 24–25 | `protoCode`+`srcPort` | 2 | `protoCode(4b)` \| `srcPort(12b FloatingEncoder)` |
+| 26–27 | `flagsCode`+`dstPort` | 2 | `flagsCode(4b)` \| `dstPort(12b FloatingEncoder)` |
+| 28–31 | `pktLen` | 4 | IP total length right-aligned in a 32-bit field (BE) |
 
-Packed ports: `byte8=src[11:4]`, `byte9={src[3:0],dst[11:8]}`, `byte10=dst[7:0]`.
-FloatingEncoder `value = mantissa(10b) << (exp(2b)*2)` — exact ≤1023, floored above.
-Ports zeroed unless `IHL==5 & TCP/UDP`; `tcpFlags` unless `IHL==5 & TCP`. Non-IPv4 → no record.
+`protoCode` 4-bit one-hot: TCP=`1000`, UDP=`0100`, ICMP=`0010`, other=`0001` (always set).
+`flagsCode` 4-bit `{ACK,RST,SYN,FIN}`; zero unless `IHL==5 & TCP`.
+FloatingEncoder `value = mantissa(10b) << (exp(2b)*2)` — exact ≤1023, floored above; ports
+zeroed unless `IHL==5 & TCP/UDP`. TTL is no longer carried. Non-IPv4 → no record.
 
-### Output frame (`0x88B5`) — 32 B prefix + K × 16 B records
+### Output frame (`0x88B5`) — 32 B prefix + K × 32 B records
 
 Slot 0 — link header (bytes 0–15):
 
@@ -49,10 +49,10 @@ Slot 1 — status descriptor (bytes 16–31):
 | 16–19 | `drop_count` (BE) | 4 |
 | 20–23 | `frame_seq` (BE) | 4 |
 | 24 | `flags` (bit0 partial, bit1 drops) | 1 |
-| 25 | `version` (`0x02`) | 1 |
+| 25 | `version` (`0x03`) | 1 |
 | 26–31 | reserved (zero) | 6 |
 
-Records start at byte 32 (record *k* at `32 + 16k`). `K ≤ 91` (full = 1488 B); flushes at 91 records or idle timeout.
+Records start at byte 32 (record *k* at `32 + 32k`). `K ≤ 45` (full = 1472 B); flushes at 45 records or idle timeout.
 
 ---
 
@@ -94,14 +94,14 @@ drain, and even then `drop_count` stays exact.
 Built in **open-nic-shell** (consumes the plugin via `-user_plugin`). One time, ~4–6 h:
 ```bash
 setup-vivado && cd ~/research/open-nic-shell/script
-rm -rf ~/research/open-nic-shell/build/au250_graph_v2
+rm -rf ~/research/open-nic-shell/build/au250_graph_v3
 nohup vivado -mode batch -source build.tcl \
   -tclargs -board au250 -num_cmac_port 2 -num_phys_func 2 \
-           -tag graph_v2 -impl 1 \
+           -tag graph_v3 -impl 1 \
            -user_plugin /home/chettige/research/open-nic-graph-plugin \
-  > ~/research/open-nic-logs/build_graph_v2.log 2>&1 &
+  > ~/research/open-nic-logs/build_graph_v3.log 2>&1 &
 ```
-Bitfile: `build/au250_graph_v2/.../impl_1/open_nic_shell.bit`.
+Bitfile: `build/au250_graph_v3/.../impl_1/open_nic_shell.bit`.
 
 > **Timing:** build fails WNS ≈ −0.18 ns, but **every violating path is stock QDMA**, not
 > the plugin — holds at nominal on HW. If records garble, pipeline `fifo→frame_buf` + rebuild.
@@ -112,7 +112,7 @@ Bitfile: `build/au250_graph_v2/.../impl_1/open_nic_shell.bit`.
 
 ```bash
 setup-vivado && cd ~/research/open-nic-graph-plugin/test
-./program_fpga.sh            # defaults to au250_graph_v2
+./program_fpga.sh            # defaults to au250_graph_v3
 sudo reboot                  # WARM reboot only — never PCIe rescan or hard reset
 # after reboot:
 ~/research/open-nic-logs/load_driver.sh
@@ -131,10 +131,10 @@ Both scripts ns-isolate `ens4f1` (else the kernel short-circuits the two interfa
 capture `0x88B5` frames, and verify.
 ```bash
 sudo ./run_graph_test.sh ens4f0 ens4f1 200     # bulk: 200 pkts, every 5-tuple in order
-sudo ./run_fields_test.sh ens4f0 ens4f1        # v2 fields: flags/len/TTL/ports field-by-field
-sudo ./graph_dump.py -f /tmp/graph_agg.pcap -v # inspect frames (decodes ports/ttl/len/flags)
+sudo ./run_fields_test.sh ens4f0 ens4f1        # v3 fields: proto/flags/len/ports field-by-field
+sudo ./graph_dump.py -f /tmp/graph_agg.pcap -v # inspect frames (decodes ports/proto/len/flags)
 ```
-**Pass:** all matched, `drop_count=0`, `version=2`, contiguous `frame_seq`; fields test
+**Pass:** all matched, `drop_count=0`, `version=3`, contiguous `frame_seq`; fields test
 prints `PASS: all 11 field-test packets extracted correctly.`
 
 ---

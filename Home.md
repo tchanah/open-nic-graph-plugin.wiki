@@ -2,7 +2,7 @@
 
 Welcome to the wiki for the OpenNIC Graph Plugin project. This plugin extends the [OpenNIC Shell](https://github.com/Xilinx/open-nic-shell) with in-network graph data extraction for the graph challenge workload: on the RX/ingress path it extracts each IPv4 packet's fields, drops the original, and aggregates many compact records into host-bound `0x88B5` frames via QDMA C2H.
 
-**Status:** v2 (record `version 0x02` — adds TTL, total length, TCP flags, with FloatingEncoder-compressed ports) — built and hardware-verified on Alveo U250. **Throughput validated:** runs at ~100 GbE line rate (drop-free, 91:1 aggregation) via DPDK at realistic packet sizes — see the [DPDK Load-Generation Setup](DPDK-Load-Generation-Setup).
+**Status:** v3 (record `version 0x03` — 32 B, 64-bit-aligned src/dst IPs for gmap/GraphBLAS, 4-bit protocol + `{ACK,RST,SYN,FIN}` flag codes, FloatingEncoder ports, 32-bit packet length; TTL dropped) — **built (timing met, WNS +0.045 ns) and hardware-verified on Alveo U250 (2026-07-02)**: cocotb 10/10, HW field test 11/11 bit-exact, bulk 200/200 in-order with `drop_count=0`. The prior **v2** (`version 0x02`, 16 B) was throughput-validated at ~100 GbE line rate (drop-free, 91:1 aggregation) via DPDK — see the [DPDK Load-Generation Setup](DPDK-Load-Generation-Setup).
 
 ## Pages
 
