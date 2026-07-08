@@ -4,8 +4,11 @@ Drive the graph plugin at line rate with **DPDK + the Xilinx QDMA PMD (patched f
 OpenNIC)** and replay arbitrary pcaps with **no FPGA rebuild**. Linked from
 [Graph Plugin Testing Guide](Graph-Plugin-Testing-Guide) Part 5.
 
-**Result (single U250, single H2C queue):** ≥512 B packets run at **~100 Gbps line
-rate, drop-free** (91:1 aggregation, 0 errors). Small packets are host-feed limited.
+**Record format: v3** (`version 0x03`, 32 B records → **45:1** aggregation). Results on a
+single U250: ≥512 B at **~100 Gbps line rate, drop-free**; **multi-queue min-size ≥100 Mpps
+drop-free** (host/PCIe-limited, plugin ~163 Mpps in sim); and the **full 60 GB real scan
+trace — all 1,073,741,824 packets — streamed drop-free** via `graph_replay` (`drop_count=0`,
+tag OK, contiguous). The bandwidth-sweep table further down is **v2 (91:1) historical data**.
 
 ## Topology
 
@@ -74,10 +77,11 @@ helper before each launch:
 ~/research/open-nic-graph-plugin/test/onic_dpdk_reinit.sh
 ```
 
-It enables hugepages + vfio no-IOMMU, unbinds the PFs, pokes the registers via
-`pcimem` (QCONF func0/func1 + CMAC0/CMAC1 enable — values mirror
-`open-nic-driver/onic_register.h`), and rebinds to vfio-pci. Unbinding is required —
-`pcimem` reads `0xFFFFFFFF` while vfio holds the device.
+It restores the whole DPDK env a reboot clears (loads vfio-pci, no-IOMMU mode, hugepages),
+unbinds the PFs, pokes the registers via `pcimem` (QCONF func0/func1 + CMAC0/CMAC1 enable —
+values mirror `open-nic-driver/onic_register.h`), and rebinds to vfio-pci. Unbinding is
+required — `pcimem` reads `0xFFFFFFFF` while vfio holds the device. **Knobs:** `NUMQ=N` (H2C
+queues for the multi-queue ramp, default 1), `HUGEPAGES=K` (2 MB pages, default 4096).
 
 ## Run
 
@@ -89,7 +93,7 @@ sudo ./Builddir/app/pktgen -l 4-10 -n 4 \
   -a 0000:17:00.0 -a 0000:17:00.1 -d librte_net_qdma.so -- -m [6:7].0 -m [8:9].1
 ```
 At `Pktgen:/>`: `set 0 size 512` → `start 0` → read `MBits/s Tx` **live** → `stop 0`.
-Throughput = `Pkts/s Max/Tx` × size × 8. Check `Tx ÷ Rx = 91.0`, `Errors 0/0`.
+Throughput = `Pkts/s Max/Tx` × size × 8. Check `Tx ÷ Rx = 45.0` (v3; was 91.0 in v2), `Errors 0/0`.
 
 ### Replay a real pcap
 Raw-IP (`DLT_RAW`) traces need Ethernet encapsulation first:
@@ -121,7 +125,7 @@ stop 0
 disable 1 capture        # writes port-1-<ts>.pcap
 quit
 ```
-Decode: `./graph_dump.py -f port-1-*.pcap -v | head` → `version=2`, `drop_count=0`, records.
+Decode: `./graph_dump.py -f port-1-*.pcap -v | head` → `version=3`, `drop_count=0`, `tag=OK`, records.
 
 ## Results (2026-06-26 synthetic / 2026-06-29 CAIDA pcap)
 
@@ -152,6 +156,55 @@ variance) — not measurement noise.
 To raise small-packet rate, scale **multiple H2C queues** (`numq>1` + matching pktgen queues)
 — keep traffic on the real ingress path.
 
+## Multi-queue (per-queue pcap) — real trace toward line rate
+
+A single H2C queue tops out at ~16.5 Mpps min-size (one TX core). Scale with **`NUMQ=N`** on
+the reinit — it programs `QCONF func0 = (qbase 0, numq N)` and `func1 = (qbase N, numq 1)`
+(`NUMQ=1` reproduces the original values exactly). The **built-in generator** plateaus at
+~100 Mpps by 4 queues — the host/PCIe x16 ceiling (H2C + C2H share the link); the plugin
+(~163 Mpps in sim) is never the limit.
+
+For the **real trace**, pktgen replays a **per-queue pcap list** natively — `-s 0:f0,f1,…,f{N-1}`
+loads one slice per TX queue. Split the raw trace round-robin into N slices, then launch:
+```bash
+cd ~/research/open-nic-graph-plugin/test
+./pcap_prep.py -i /scratch/data/<trace>.pcap --split 8 --prefix /scratch/data/mq_ -n 1600000
+HUGEPAGES=12288 NUMQ=8 ./onic_dpdk_reinit.sh
+cd ~/pktgen-dpdk-pktgen-20.11.3
+sudo ./Builddir/app/pktgen -l 4-20 -n 4 -a 0000:17:00.0 -a 0000:17:00.1 -d librte_net_qdma.so \
+  -- -m [6:7-14].0 -m [16:17].1 \
+  -s 0:/scratch/data/mq_0.pcap,/scratch/data/mq_1.pcap,/scratch/data/mq_2.pcap,/scratch/data/mq_3.pcap,/scratch/data/mq_4.pcap,/scratch/data/mq_5.pcap,/scratch/data/mq_6.pcap,/scratch/data/mq_7.pcap
+```
+`enable 1 capture; enable 0 pcap; set 0 rate 100; start 0` → **8 queues ≈ 99 Mpps real trace,
+Tx:Rx = 45, drop_count=0**. Live `Tx:Rx == 45` is a drop detector (> 45 ⇒ drops, no capture
+needed). **Sizing:** each per-queue pool = `pow2(pkts/queue) × 9.5 KB` (jumbo mbuf), so keep
+slices small (≈200k/queue) and set `HUGEPAGES` to fit `NUMQ × pool` (+~20%; keep total ≤ ~32 GB).
+
+## Full 60 GB streaming replay (`graph_replay`)
+
+pktgen can't stream a pcap larger than hugepage RAM (it loads the whole file into mbufs), and
+the trace disk is a spinning HDD (~191 MB/s ⇒ ~3.4 Mpps), so 100 Mpps whole-file is disk-
+impossible — and unnecessary (100 Mpps already proven on RAM chunks). **`graph_replay.c`**
+streams the whole file in one process: read raw `DLT_RAW` pcap → **pad to 60 B** (CMAC drops
+runts) → Ethernet-encapsulate → TX PF0 (single queue is plenty at disk rate); drain PF1 and
+check **every** C2H descriptor live (`drop_count`/`frame_seq`/`version`/`REC_FIXED` tag). An
+optional 2nd path arg records the aggregated `0x88B5` frames to a pcap.
+```bash
+cd ~/research/open-nic-graph-plugin/test
+export PKG_CONFIG_PATH=/usr/local/lib/x86_64-linux-gnu/pkgconfig:$PKG_CONFIG_PATH
+make -f Makefile.graph_replay
+NUMQ=1 ./onic_dpdk_reinit.sh
+sudo ./graph_replay -l 4-6 -n 4 -a 0000:17:00.0 -a 0000:17:00.1 -d librte_net_qdma.so -- \
+     /scratch/data/20220102-120000.pcap [ /scratch/data/graph_agg_out.pcap ]
+```
+Full-trace result: **1,073,741,824 packets = 1,073,741,824 records** (23,869,694 frames),
+`drop_count=0`, tag mismatches 0, version!=3 count 0, `frame_seq` gaps 0 — ~5 min HDD-bound
+(recording the ~35 GB output pcap slows it via read/write contention on the one spindle). Re-
+validate a recorded (tens-of-GB) pcap without OOM:
+```bash
+./graph_agg_check.py -f /scratch/data/graph_agg_out.pcap    # stdlib-struct streaming; no scapy
+```
+
 ## Troubleshooting
 
 | Symptom | Fix |
@@ -161,6 +214,10 @@ To raise small-packet rate, scale **multiple H2C queues** (`numq>1` + matching p
 | `pcimem` reads `0xFFFFFFFF` | Unbind PF from vfio, `setpci -s <bdf> COMMAND=0x02`, then poke (reinit does this). |
 | `MBits/s 0/0` | Instantaneous rate snapshotted after `stop` — read it while running. |
 | testpmd "Failed to set MTU"/promisc | Harmless — PMD doesn't implement those ops. |
+| pktgen `!PANIC!: Cannot init port 0 for N PCAP packets` | Hugepage shortage — each per-queue pool = `pow2(pkts)×9.5 KB` jumbo mbuf. Shrink the slice (`-n`) or raise `HUGEPAGES=` on the reinit. |
+| `graph_replay`: TX runs but `frames received = 0` | Runt frames — CMAC drops < 60 B; the app pads to 60 B (fixed). |
+| `graph_replay` looks stuck under `\| tee` | stdout was block-buffered — the app sets line-buffering so progress shows live. |
+| After Ctrl-C/panic: next app hangs, or `rm /dev/hugepages/*` says "Argument list too long" | Leaked hugepage files → `sudo find /dev/hugepages -mindepth 1 -delete; sudo rm -rf /var/run/dpdk/rte`. |
 
 ## Why the patches are needed
 

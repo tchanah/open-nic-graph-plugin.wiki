@@ -3,7 +3,7 @@
 End-to-end testing of the **graph aggregator plugin** — sim, build, bring-up, hardware
 functional + high-rate tests. Assumes the base environment from the
 [OpenNIC Shell Setup Guide](OpenNIC-Shell-Setup-Guide). **Record format: v3**
-(`version 0x03`). Per-script detail: `box_250mhz/tb/README.md`, `test/README.md`.
+(`version 0x03`). See the repo `README.md` for the file/tooling overview.
 
 ## What the plugin does
 
@@ -62,6 +62,10 @@ Deps: `sudo apt install iverilog` + `pip3 install --user 'cocotb<2.0' cocotbext-
 ```bash
 cd ~/research/open-nic-graph-plugin/box_250mhz/tb && make    # make clean to reset
 ```
+Runs on **Icarus** (no Vivado) via `sim_models.sv` — behavioral stand-ins for the
+`axis_register_slice` IP + `xpm_cdc_single`. Golden model = `expected_record()`, which mirrors
+the RTL (FloatingEncoder + `REC_FIXED` tag + proto/flags codes) so records are compared byte-exact.
+
 **Expect `TESTS=10 PASS=10`:** TX pass-through + 200-pkt aggregation (byte-exact vs golden,
 across idle/backpressure) + ARP/ICMP filtering + the throughput tests below.
 
@@ -103,8 +107,9 @@ nohup vivado -mode batch -source build.tcl \
 ```
 Bitfile: `build/au250_graph_v3/.../impl_1/open_nic_shell.bit`.
 
-> **Timing:** build fails WNS ≈ −0.18 ns, but **every violating path is stock QDMA**, not
-> the plugin — holds at nominal on HW. If records garble, pipeline `fifo→frame_buf` + rebuild.
+> **Timing:** the v3 build **meets timing** — WNS +0.045 ns, WHS +0.010 ns (cleaner than v2,
+> which held at −0.18 ns with all violations in stock QDMA). The aligned 256-bit fixed-slot
+> packer adds no plugin critical path.
 
 ---
 
@@ -148,22 +153,21 @@ arbitrary pcaps (no rebuild) with **DPDK + the patched Xilinx QDMA PMD** (Han et
 pktgen TX (PF0) → CMAC0 → QSFP0 ==loop== QSFP1 → CMAC1 → plugin → QDMA C2H → PF1 RX (pktgen)
 ```
 **Full reproducible procedure → [DPDK Load-Generation Setup](DPDK-Load-Generation-Setup)**
-(helper `test/onic_dpdk_reinit.sh`; repo copy `test/DPDK_LOADGEN.md`). The stock PMD does
-**not** work — needs the `Xilinx/open-nic-dpdk` patches + `pcimem` register init.
+(helper `test/onic_dpdk_reinit.sh`). The stock PMD does **not** work — needs the
+`Xilinx/open-nic-dpdk` patches + `pcimem` register init.
 
-### Results (2026-06-26, single H2C queue) — every size 91:1, `Errors 0/0`, `drop_count=0`
+### Results (v3)
 
-| Size | Max Tx (Mpps) | Throughput | Limited by |
-|------|---------------|-----------|------------|
-| 64 B | 33.0 | ~17 Gbps | host packet-rate |
-| 128 B | 44.8 | ~46 Gbps | host packet-rate |
-| 512 B | 23.9 | **~98 Gbps** | line rate |
-| 1024 B | 12.2 | **~99.6 Gbps** | line rate |
-| 1500 B | 8.38 | **~100 Gbps** | line rate |
-
-Crossover ≈ 260 B: ≥260 B saturates the CMAC (line rate); smaller is host feed-rate
-limited. To push min-size, scale multiple H2C queues on the real path. The 60 GB
-anonymized-scan trace replayed end-to-end, records bit-exact, `drop_count=0`.
+- **Single queue:** min-size ~16.5 Mpps; ≥512 B saturates the 100 G CMAC (line rate).
+  Aggregation **45:1**, `Errors 0/0`, `drop_count=0`.
+- **Multi-queue (`NUMQ=8`, per-queue pcap):** real scan trace **~99 Mpps drop-free**
+  (`Tx:Rx=45`); the generator plateaus ~100 Mpps by 4 queues = host/PCIe x16 ceiling (the
+  plugin, ~163 Mpps in sim, is never the limit).
+- **Full 60 GB real trace** streamed in one pass via `test/graph_replay` (`make -f
+  Makefile.graph_replay`): **all 1,073,741,824 packets, `drop_count=0`**, tag OK, `frame_seq`
+  contiguous; re-validated with `test/graph_agg_check.py`.
+- The v2 bandwidth-vs-size sweep (91:1, with the arXiv:2409.07374 comparison) is on the
+  [DPDK Load-Generation Setup](DPDK-Load-Generation-Setup) page as historical data.
 
 ### Replay a real trace
 Raw-IP (`DLT_RAW`) traces need Ethernet encapsulation (`test/pcap_prep.py`), then
