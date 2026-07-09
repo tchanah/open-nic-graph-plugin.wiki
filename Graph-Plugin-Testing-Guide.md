@@ -165,7 +165,9 @@ pktgen TX (PF0) → CMAC0 → QSFP0 ==loop== QSFP1 → CMAC1 → plugin → QDMA
   plugin, ~163 Mpps in sim, is never the limit).
 - **Full 60 GB real trace** streamed in one pass via `test/graph_replay` (`make -f
   Makefile.graph_replay`): **all 1,073,741,824 packets, `drop_count=0`**, tag OK, `frame_seq`
-  contiguous; re-validated with `test/graph_agg_check.py`.
+  contiguous. Fed from a **lz4-in-RAM** copy (`/dev/shm`) with **multi-queue TX (`NQ=4`)**, the
+  whole trace runs at **13.25 Mpps / 81 s** (≈4× the raw-HDD baseline), every frame verified
+  live. `NQ=8` is *slower* (contention); decompression is not the wall (reader/lz4 stay < 100%).
 - The v2 bandwidth-vs-size sweep (91:1, with the arXiv:2409.07374 comparison) is on the
   [DPDK Load-Generation Setup](DPDK-Load-Generation-Setup) page as historical data.
 
