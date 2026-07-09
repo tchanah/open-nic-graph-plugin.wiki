@@ -6,10 +6,31 @@ OpenNIC)** and replay arbitrary pcaps with **no FPGA rebuild**. Linked from
 
 **Record format: v3** (`version 0x03`, 32 B records → **45:1** aggregation). Results on a
 single U250: ≥512 B at **~100 Gbps line rate, drop-free**; **multi-queue min-size ≥100 Mpps
-drop-free** (host/PCIe-limited, plugin ~163 Mpps in sim); and the **full 60 GB real scan
+drop-free** (host/PCIe-limited, plugin ~163 Mpps in sim); and the **full 57 GB real scan
 trace — all 1,073,741,824 packets — streamed drop-free** via `graph_replay` (`drop_count=0`,
 tag OK, contiguous) in **one pass at 13.25 Mpps / 81 s** (lz4-in-RAM, multi-queue). The
 bandwidth-sweep table further down is **v2 (91:1) historical data**.
+
+## Measured rates — summary
+
+Every min-size rate we recorded, synthetic and real-trace, across sim and hardware. The
+hardware max is **~100 Mpps** — the **host/PCIe x16 ceiling** (H2C + C2H share the link), *not*
+the plugin (~163 Mpps in sim, above line rate). 100GbE min-size line rate = 148.8 Mpps.
+
+| Test | Data | Setup | Result | Bound by |
+|------|------|-------|--------|----------|
+| cocotb `run_test_sustained` | synth min-size + IFG | sim, ideal sink | **0 drops** at real 100GbE min-size | — (datapath sustains) |
+| cocotb datapath ceiling | synth | sim, 512 b × 250 MHz | **~163 Mpps** internal | plugin packetizer (theoretical) |
+| DPDK single queue | synth (pktgen gen) | `NUMQ=1` | **~16.5 Mpps** | one TX core |
+| DPDK multi-queue ramp | synth (pktgen gen) | `NUMQ=1/2/4/8` | **16.5 / 76 / 100 / 99 Mpps** | host/PCIe x16 by NQ=4 |
+| DPDK multi-queue, real trace | real scan trace, 8 small hugepage-fit slices (~200 k pkts/queue) | `NUMQ=8` | **~99 Mpps**, Tx:Rx=45, drop=0 | host/PCIe x16 |
+| `graph_replay` full trace, raw | real 57 GB (HDD) | `NQ=1` | **3.48 Mpps / 308.3 s**, all 1.07 B pkts, drop=0 | HDD ~191 MB/s (disk saturated) |
+| `graph_replay` full trace, ramp | real 57 GB (lz4-in-RAM) | `NQ=2/4/8` | **9.89 / 13.25 / 12.8 Mpps** | DPDK datapath contention |
+| `graph_replay` full trace, final | real 57 GB (lz4-in-RAM) | `NQ=4` | **13.25 Mpps / 81 s**, all 1.07 B pkts, drop=0 | datapath contention |
+
+The two **~100 Mpps** rows (built-in generator and real per-queue pcap) are the headline
+line-rate result. `graph_replay` is a different job — the whole unique trace through the plugin
+in *one streamed pass*, so it's paced by lz4/datapath (~13 Mpps), not chasing peak Mpps.
 
 ## Topology
 
@@ -181,7 +202,7 @@ Tx:Rx = 45, drop_count=0**. Live `Tx:Rx == 45` is a drop detector (> 45 ⇒ drop
 needed). **Sizing:** each per-queue pool = `pow2(pkts/queue) × 9.5 KB` (jumbo mbuf), so keep
 slices small (≈200k/queue) and set `HUGEPAGES` to fit `NUMQ × pool` (+~20%; keep total ≤ ~32 GB).
 
-## Full 60 GB streaming replay (`graph_replay`)
+## Full 57 GB streaming replay (`graph_replay`)
 
 pktgen can't stream a pcap larger than hugepage RAM (it loads the whole file into mbufs), so
 the whole trace needs a **streaming** driver. **`graph_replay.c`** does the whole file in one
@@ -191,7 +212,9 @@ TX PF0; drain PF1 and check **every** C2H descriptor live (`drop_count`/`frame_s
 (stdin)**, so a decompressor can feed it.
 
 ### Getting past the disk: lz4-in-RAM + multi-queue
-The trace lives on a spinning HDD (~191 MB/s ⇒ ~3.4 Mpps raw). Two levers lift that:
+The trace lives on a spinning HDD. Reading it raw (`NQ=1`, straight off `/scratch`) still passes
+drop-free but takes **308.3 s at 3.48 Mpps** — right at the disk's own ceiling (~191 MB/s ÷ ~57 B
+per pcap record ≈ 3.4 Mpps), i.e. **the platter, not the plugin, sets the pace**. Two levers lift that:
 - **Read less from disk.** Keep a **lz4** copy (decompresses at ~1 GB/s ≈ 18 Mpps ceiling here,
   vs zstd's ~30 Mpps-capping single stream) and serve it **from RAM** (`/dev/shm`) — at speed the
   decoder pulls > 1 GB/s, far over the HDD, so the file must be RAM-resident.
@@ -212,7 +235,15 @@ lz4 -dc /dev/shm/trace.lz4 | sudo NQ=4 ./graph_replay -l 4-9 -n 4 \
 ```
 Full-trace result (`NQ=4`): **1,073,741,824 packets = 1,073,741,824 records** (23,862,363
 frames), `drop_count=0`, tag mismatches 0, version!=3 count 0, `frame_seq` gaps 0, `Tx:Rx =
-44.997`, **`RESULT: PASS`** — **13.25 Mpps / 81 s** (≈4× the raw-HDD run).
+44.997`, **`RESULT: PASS`** — **13.25 Mpps / 81 s**.
+
+Both paths verify identically (`RESULT: PASS`, `drop_count=0`, same 23,862,363 frames); only the
+wall-clock differs:
+
+| Source | Setup | Elapsed | Rate | Speed-up |
+|--------|-------|---------|------|----------|
+| raw pcap off HDD | `NQ=1` | **308.3 s** | 3.48 Mpps | 1× (disk-bound) |
+| lz4 in `/dev/shm` | `NQ=4` | **81 s** | 13.25 Mpps | **3.8×** |
 
 **Tuning notes** (from the `NQ` ramp, `top -H`): the app plateaus ~13 Mpps, **contention-bound
 in the DPDK datapath** — `NQ=2` → ~10 Mpps, `NQ=4` → **13.25** (optimum), `NQ=8` → *slower*
@@ -237,7 +268,7 @@ a pcap (slows the run via disk write); re-validate such a recording without OOM:
 | testpmd "Failed to set MTU"/promisc | Harmless — PMD doesn't implement those ops. |
 | pktgen `!PANIC!: Cannot init port 0 for N PCAP packets` | Hugepage shortage — each per-queue pool = `pow2(pkts)×9.5 KB` jumbo mbuf. Shrink the slice (`-n`) or raise `HUGEPAGES=` on the reinit. |
 | `graph_replay`: TX runs but `frames received = 0` | Runt frames — CMAC drops < 60 B; the app pads to 60 B (fixed). |
-| `graph_replay` stuck ~3 Mpps despite `NQ` | Source not RAM-resident (reading `.lz4`/pcap off the HDD) — stage the `.lz4` in `/dev/shm` and pipe `lz4 -dc`. Also use `NQ=4` (not 8: negative scaling). |
+| `graph_replay` stuck ~3.5 Mpps despite `NQ` | Source not RAM-resident (reading `.lz4`/pcap off the HDD) — that *is* the disk ceiling. Stage the `.lz4` in `/dev/shm` and pipe `lz4 -dc`. Also use `NQ=4` (not 8: negative scaling). |
 | `graph_replay`: `NQ=N needs M lcores` on start | `-l` core list too small — need `NQ + 2` cores (main/RX + reader + NQ workers), e.g. `NQ=4` → `-l 4-9`. |
 | `graph_replay` looks stuck under `\| tee` | stdout was block-buffered — the app sets line-buffering so progress shows live. |
 | After Ctrl-C/panic: next app hangs, or `rm /dev/hugepages/*` says "Argument list too long" | Leaked hugepage files → `sudo find /dev/hugepages -mindepth 1 -delete; sudo rm -rf /var/run/dpdk/rte`. |
