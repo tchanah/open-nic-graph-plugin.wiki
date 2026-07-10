@@ -8,7 +8,7 @@ OpenNIC)** and replay arbitrary pcaps with **no FPGA rebuild**. Linked from
 single U250: ≥512 B at **~100 Gbps line rate, drop-free**; **multi-queue min-size ≥100 Mpps
 drop-free** (host/PCIe-limited, plugin ~163 Mpps in sim); and the **full 57 GB real scan
 trace — all 1,073,741,824 packets — streamed drop-free** via `graph_replay` (`drop_count=0`,
-tag OK, contiguous) in **one pass at 13.25 Mpps / 81 s** (lz4-in-RAM, multi-queue). The
+tag OK, contiguous) in **one pass at 15.20 Mpps / 70.7 s** (lz4-in-RAM, multi-queue). The
 bandwidth-sweep table further down is **v2 (91:1) historical data**.
 
 ## Measured rates — summary
@@ -25,12 +25,12 @@ the plugin (~163 Mpps in sim, above line rate). 100GbE min-size line rate = 148.
 | DPDK multi-queue ramp | synth (pktgen gen) | `NUMQ=1/2/4/8` | **16.5 / 76 / 100 / 99 Mpps** | host/PCIe x16 by NQ=4 |
 | DPDK multi-queue, real trace | real scan trace, 8 small hugepage-fit slices (~200 k pkts/queue) | `NUMQ=8` | **~99 Mpps**, Tx:Rx=45, drop=0 | host/PCIe x16 |
 | `graph_replay` full trace, raw | real 57 GB (HDD) | `NQ=1` | **3.48 Mpps / 308.3 s**, all 1.07 B pkts, drop=0 | HDD ~191 MB/s (disk saturated) |
-| `graph_replay` full trace, ramp | real 57 GB (lz4-in-RAM) | `NQ=2/4/8` | **9.89 / 13.25 / 12.8 Mpps** | DPDK datapath contention |
-| `graph_replay` full trace, final | real 57 GB (lz4-in-RAM) | `NQ=4` | **13.25 Mpps / 81 s**, all 1.07 B pkts, drop=0 | datapath contention |
+| `graph_replay` full trace, ramp | real 57 GB (lz4-in-RAM) | `NQ=2/4` | **13.12 / 15.20 Mpps** (per-worker TX pools) | NQ=2 worker-bound; NQ=4 reader-bound |
+| `graph_replay` full trace, final | real 57 GB (lz4-in-RAM) | `NQ=4` | **15.20 Mpps / 70.7 s**, all 1.07 B pkts, drop=0 | single reader core (~18 turbo → ~13.4 after PL1 throttle) |
 
 The two **~100 Mpps** rows (built-in generator and real per-queue pcap) are the headline
 line-rate result. `graph_replay` is a different job — the whole unique trace through the plugin
-in *one streamed pass*, so it's paced by lz4/datapath (~13 Mpps), not chasing peak Mpps.
+in *one streamed pass*, so it's paced by the single reader core (~15 Mpps), not chasing peak Mpps.
 
 ## Topology
 
@@ -215,9 +215,10 @@ TX PF0; drain PF1 and check **every** C2H descriptor live (`drop_count`/`frame_s
 The trace lives on a spinning HDD. Reading it raw (`NQ=1`, straight off `/scratch`) still passes
 drop-free but takes **308.3 s at 3.48 Mpps** — right at the disk's own ceiling (~191 MB/s ÷ ~57 B
 per pcap record ≈ 3.4 Mpps), i.e. **the platter, not the plugin, sets the pace**. Two levers lift that:
-- **Read less from disk.** Keep a **lz4** copy (decompresses at ~1 GB/s ≈ 18 Mpps ceiling here,
-  vs zstd's ~30 Mpps-capping single stream) and serve it **from RAM** (`/dev/shm`) — at speed the
-  decoder pulls > 1 GB/s, far over the HDD, so the file must be RAM-resident.
+- **Read less from disk.** Keep a **lz4** copy (measured **1.30 GiB/s ≈ 25 Mpps** single-stream
+  decode ceiling here, vs zstd's ~30 Mpps-capping single stream) and serve it **from RAM**
+  (`/dev/shm`) — at speed the decoder pulls > 1 GB/s, far over the HDD, so the file must be
+  RAM-resident. (Decode is *not* the wall — the single reader core caps first, ~18 Mpps.)
 - **Parallelize the encap.** `graph_replay` runs **`NQ` TX-worker lcores** fed by one reader lcore
   (parses the pipe, round-robins packet refs); a single RX lcore drains the 45× fewer C2H frames.
 
@@ -235,7 +236,7 @@ lz4 -dc /dev/shm/trace.lz4 | sudo NQ=4 ./graph_replay -l 4-9 -n 4 \
 ```
 Full-trace result (`NQ=4`): **1,073,741,824 packets = 1,073,741,824 records** (23,862,363
 frames), `drop_count=0`, tag mismatches 0, version!=3 count 0, `frame_seq` gaps 0, `Tx:Rx =
-44.997`, **`RESULT: PASS`** — **13.25 Mpps / 81 s**.
+44.997`, **`RESULT: PASS`** — **15.20 Mpps / 70.7 s**.
 
 Both paths verify identically (`RESULT: PASS`, `drop_count=0`, same 23,862,363 frames); only the
 wall-clock differs:
@@ -243,15 +244,23 @@ wall-clock differs:
 | Source | Setup | Elapsed | Rate | Speed-up |
 |--------|-------|---------|------|----------|
 | raw pcap off HDD | `NQ=1` | **308.3 s** | 3.48 Mpps | 1× (disk-bound) |
-| lz4 in `/dev/shm` | `NQ=4` | **81 s** | 13.25 Mpps | **3.8×** |
+| lz4 in `/dev/shm` | `NQ=4` | **70.7 s** | 15.20 Mpps | **4.4×** |
 
-**Tuning notes** (from the `NQ` ramp, `top -H`): the app plateaus ~13 Mpps, **contention-bound
-in the DPDK datapath** — `NQ=2` → ~10 Mpps, `NQ=4` → **13.25** (optimum), `NQ=8` → *slower*
-(12.8, negative scaling). Decompression is **not** the wall: the reader and `lz4` stay < 100%
-(the TX workers + RX core peg). So sharded/parallel decompression would not help; going higher
-would need datapath re-architecture (per-worker mempools, RX tuning) for a rate **already proven
-at 100 Mpps with pktgen** — not worth it. Worker hot-path opts already applied: **bulk mbuf
-alloc** + **pad-tail-only memset**. An optional 2nd path arg still records the `0x88B5` frames to
+**Tuning notes** (from the `NQ` ramp + a `STUB=1` reader-isolation run). The run is **two-phase**:
+~18 Mpps for the first ~34 s, then a step down to ~13.4 Mpps — that cliff is the CPU's **turbo
+power-limit tau** (package drops from the short-term PL2 budget to sustained PL1), *not* the app.
+`NQ=4` is the sweet spot (**15.20 Mpps** avg): `NQ=2` is **worker-bound** (13.12 — a maxed
+encap/TX worker does only ~7.8 Mpps, so 2 can't feed the reader), and below ~3 workers you starve
+the reader. The wall is the **single reader/parse core**: `STUB=1` (workers drop refs, no
+encap/TX) tops ~20 Mpps, and lz4 decode alone does ~25 Mpps — both above 18, so neither the codec
+nor the TX side is the limit. **Per-worker TX mempools** (each worker its own pool, vs one shared
+pool) lifted this from 13.25 → 15.20 by removing cross-core mempool contention; **`NBLK`=32** read
+buffers keep the reader from stalling on block recycle. Going past ~18 Mpps needs **multiple reader
+cores** (shard the trace into N independently-lz4'd files, one reader each) — the only lever left,
+since one reader can't be parallelized on a single sequential stream. That higher rate is **already
+proven at ~100 Mpps with pktgen**, so the streamed single-pass number is a coverage demo, not a
+peak-Mpps chase. Worker hot-path opts already applied: **bulk mbuf alloc** + **pad-tail-only
+memset**. An optional 2nd path arg still records the `0x88B5` frames to
 a pcap (slows the run via disk write); re-validate such a recording without OOM:
 ```bash
 ./graph_agg_check.py -f /scratch/data/graph_agg_out.pcap    # stdlib-struct streaming; no scapy
