@@ -163,11 +163,15 @@ pktgen TX (PF0) → CMAC0 → QSFP0 ==loop== QSFP1 → CMAC1 → plugin → QDMA
 - **Multi-queue (`NUMQ=8`, per-queue pcap):** real scan trace **~99 Mpps drop-free**
   (`Tx:Rx=45`); the generator plateaus ~100 Mpps by 4 queues = host/PCIe x16 ceiling (the
   plugin, ~163 Mpps in sim, is never the limit).
-- **Full 60 GB real trace** streamed in one pass via `test/graph_replay` (`make -f
+- **Full 57 GB real trace** streamed in one pass via `test/graph_replay` (`make -f
   Makefile.graph_replay`): **all 1,073,741,824 packets, `drop_count=0`**, tag OK, `frame_seq`
-  contiguous. Fed from a **lz4-in-RAM** copy (`/dev/shm`) with **multi-queue TX (`NQ=4`)**, the
-  whole trace runs at **13.25 Mpps / 81 s** (≈4× the raw-HDD baseline), every frame verified
-  live. `NQ=8` is *slower* (contention); decompression is not the wall (reader/lz4 stay < 100%).
+  contiguous. Fed from a **lz4-in-RAM** copy (`/dev/shm`) with **multi-queue TX (`NQ=4`) and
+  per-worker TX mempools**, the whole trace runs at **15.20 Mpps / 70.7 s** (4.4× the raw-HDD
+  baseline), every frame verified live. Paced by the **single reader core** (~18 Mpps turbo,
+  ~13.4 Mpps sustained after a CPU power-limit step at ~34 s) — decode (~25 Mpps) and TX
+  (~20 Mpps, `STUB=1` isolation) both have headroom above it. `NQ=8` is *slower* (contention);
+  `NQ<3` is worker-bound (a maxed worker does ~7.8 Mpps). Going past ~18 Mpps needs multiple
+  reader cores (shard into N independently-lz4'd files) — not yet done.
 - The v2 bandwidth-vs-size sweep (91:1, with the arXiv:2409.07374 comparison) is on the
   [DPDK Load-Generation Setup](DPDK-Load-Generation-Setup) page as historical data.
 
