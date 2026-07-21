@@ -143,6 +143,58 @@ ports (`X` off-diagonal) with `tag-matched > 0` in the per-receiver diagnostics.
 
 ---
 
+## Bump-in-wire pipeline test (`graph_v4`)
+
+`graph_v4` turns the plugin into a **bump in the wire**: it aggregates CMAC
+**port-0 RX** exactly as before, but emits the `0x88B5` result frame out **CMAC
+port-1 TX** (network egress) instead of up to the host via QDMA C2H. Three cards
+form a source → plugin → sink pipeline over the switch:
+
+| Role | Card / bus | Build | Interface(s) |
+|------|-----------|-------|--------------|
+| Source (FPGA 1) | A / bus 25 (`enp37`) | default NIC | inject IPv4 on `enp37s0f0` |
+| Plugin (FPGA 2) | B / bus 81 (`enp129`) | **`graph_v4`** | ingest `f0`, egress `f1` |
+| Sink (FPGA 3)   | C / bus c1 (`enp193`) | default NIC | capture `0x88B5` on `enp193s0f0` |
+
+The egress dst MAC is **hardcoded** in the bitstream (`graph_aggregator.sv`
+`ETH_DST_MAC` = `00:0a:35:a8:97:d2`, the sink's receive port).
+
+> **Random-MAC gotcha:** `onic` randomises the low 3 octets of every netdev MAC
+> on each load (`onic_main.c`: `get_random_bytes(sa_data + 3, 3)`), so a baked-in
+> dst MAC never matches by luck. **Pin the sink port to the baked MAC after every
+> driver reload.** (Unpinned still works — the switch floods the unknown unicast
+> and `tcpdump` on C sees it — but pinning makes it a clean directed unicast.)
+
+Program **only Card B** with `graph_v4`, warm reboot, `insmod`, then:
+
+```bash
+cd ~/…/open-nic-graph-plugin/test
+# 1. pin the sink MAC + bring the path up (re-pin after any onic reload)
+sudo ip link set enp193s0f0 down
+sudo ip link set enp193s0f0 address 00:0a:35:a8:97:d2
+for i in enp37s0f0 enp129s0f0 enp129s0f1 enp193s0f0; do sudo ip link set $i up; done
+# 2. confirm all path ports locked (BLOCK_LOCK=0x000fffff)
+sudo ./cmac_status.py 0000:25:00.0 0000:81:00.0 0000:c1:00.0
+# 3. capture at sink C, THEN inject at source A (start the capture first)
+sudo timeout 25 tcpdump -i enp193s0f0 -w /tmp/agg_c.pcap 'ether proto 0x88b5' &
+sudo ./graph_inject.py -i enp37s0f0 -n 200
+# 4. verify
+sudo ./graph_verify.py -f /tmp/agg_c.pcap -n 200      # exit 0 = PASS
+sudo ./graph_dump.py   -f /tmp/agg_c.pcap -v          # v4, tag=OK, decoded 5-tuples
+```
+
+Validated 2026-07-21: 200 injected IPv4 → **200/200 records aggregated in-order,
+`drop_count=0`, `version=4`** at the sink (5 frames: 4×45 + a 20-record timeout
+tail). A card's `BUILD_STATUS` register (in the `cmac_status.py` header) reads
+`0xMMDDHHMM` — Card B showed `0x07201626`, confirming the `graph_v4` bitstream.
+
+> If nothing lands at C, run `cmac_pktcount.py 0000:81:00.0`: **B f0 RX +N** =
+> packets reached the plugin ingress; **B f1 TX increments** = it aggregated and
+> egressed (isolates the plugin from the B‑f1 → switch → C leg). No netns is
+> needed — `graph_inject.py` uses raw L2 `sendp`, so frames physically leave A.
+
+---
+
 ## Gotchas / reminders
 
 - **`rmmod onic` oopses** (NULL deref in `netif_napi_del`, a stock 1.0 teardown
