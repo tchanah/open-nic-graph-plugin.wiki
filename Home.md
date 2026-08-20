@@ -12,6 +12,7 @@ Welcome to the wiki for the OpenNIC Graph Plugin project. This plugin extends th
 | [Graph Plugin Testing Guide](Graph-Plugin-Testing-Guide) | Testing the graph plugin end-to-end: cocotb simulation, build, bring-up, and the hardware aggregation + field-extraction tests |
 | [DPDK Load-Generation Setup](DPDK-Load-Generation-Setup) | Reproducible build + procedure to drive the plugin at 100 GbE line rate with DPDK + the Xilinx QDMA PMD (patched for OpenNIC), with the measured bandwidth-vs-size results |
 | [OpenNIC on octo250](OpenNIC-on-octo250) | Multi-FPGA bring-up + testing on the 8× U250 `octo250` host through a SONiC switch: driver tag+patch (kernel 5.4, RS-FEC, factory-card crash fix), multi-card programming, the SONiC L2/VLAN config, and the octo250 diagnostic tools |
+| [Porting to Ubuntu 24.04](Ubuntu-24.04-Port) | Verifying the base OpenNIC Shell + driver stack on Ubuntu 24.04 (`uno250`): the NetworkManager/DHCP race that crashed `insmod`, the fix, and what's still unverified (DPDK, the graph-plugin bitstreams) |
 
 ## Hardware
 
