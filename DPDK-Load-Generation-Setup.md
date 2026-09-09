@@ -13,7 +13,7 @@ bandwidth-sweep table further down is **v2 (91:1) historical data**.
 
 ## Measured rates — summary
 
-Every min-size rate we recorded, synthetic and real-trace, across sim and hardware. The
+Every min-size rate recorded, synthetic and real-trace, across sim and hardware. The
 hardware max is **~100 Mpps** — the **host/PCIe x16 ceiling** (H2C + C2H share the link), *not*
 the plugin (~163 Mpps in sim, above line rate). 100GbE min-size line rate = 148.8 Mpps.
 
@@ -28,9 +28,9 @@ the plugin (~163 Mpps in sim, above line rate). 100GbE min-size line rate = 148.
 | `graph_replay` full trace, ramp | real 57 GB (lz4-in-RAM) | `NQ=2/4` | **13.12 / 15.20 Mpps** (per-worker TX pools) | NQ=2 worker-bound; NQ=4 reader-bound |
 | `graph_replay` full trace, final | real 57 GB (lz4-in-RAM) | `NQ=4` | **15.20 Mpps / 70.7 s**, all 1.07 B pkts, drop=0 | single reader core (~18 turbo → ~13.4 after PL1 throttle) |
 
-The two **~100 Mpps** rows (built-in generator and real per-queue pcap) are the headline
+The two **~100 Mpps** rows (built-in generator, real per-queue pcap) are the headline
 line-rate result. `graph_replay` is a different job — the whole unique trace through the plugin
-in *one streamed pass*, so it's paced by the single reader core (~15 Mpps), not chasing peak Mpps.
+in *one streamed pass*, paced by the single reader core (~15 Mpps), not chasing peak Mpps.
 
 ## Topology
 
@@ -99,7 +99,7 @@ helper before each launch:
 ~/research/open-nic-graph-plugin/test/onic_dpdk_reinit.sh
 ```
 
-It restores the whole DPDK env a reboot clears (loads vfio-pci, no-IOMMU mode, hugepages),
+It restores the DPDK env a reboot clears (loads vfio-pci, no-IOMMU mode, hugepages),
 unbinds the PFs, pokes the registers via `pcimem` (QCONF func0/func1 + CMAC0/CMAC1 enable —
 values mirror `open-nic-driver/onic_register.h`), and rebinds to vfio-pci. Unbinding is
 required — `pcimem` reads `0xFFFFFFFF` while vfio holds the device. **Knobs:** `NUMQ=N` (H2C
@@ -169,11 +169,11 @@ Paper = arXiv:2409.07374 Han et al., U280 FPGA, CAIDA Equinix-Chicago 2016, same
 | 1518 B | 8,234,624  | **100.0** | 8,228,096  | **99.8**  | 91:1      | 7,746,182  | 95.4      |
 
 **Synthetic crossover ≈ 260 B**: ≥260 B saturates the 100 G CMAC; smaller is host feed-rate
-limited (~44.8 Mpps single queue peak). **CAIDA pcap crossover ≈ 1024 B**: pcap replay reads
-each packet from the preloaded mbuf pool, adding per-packet memory-bandwidth overhead that
-shifts the line-rate crossover right. At ≥1024 B both modes converge to line rate (< 1 Gbps
-apart). The 512 B CAIDA result (81.4 Gbps) is confirmed across two independent runs (< 0.1%
-variance) — not measurement noise.
+limited (~44.8 Mpps single queue peak). **CAIDA pcap crossover ≈ 1024 B**: replay reads each
+packet from the preloaded mbuf pool, adding per-packet memory-bandwidth overhead that shifts
+the line-rate crossover right. At ≥1024 B both modes converge to line rate (< 1 Gbps apart).
+The 512 B CAIDA result (81.4 Gbps) is confirmed across two independent runs (< 0.1% variance)
+— not measurement noise.
 
 To raise small-packet rate, scale **multiple H2C queues** (`numq>1` + matching pktgen queues)
 — keep traffic on the real ingress path.
@@ -204,8 +204,8 @@ slices small (≈200k/queue) and set `HUGEPAGES` to fit `NUMQ × pool` (+~20%; k
 
 ## Full 57 GB streaming replay (`graph_replay`)
 
-pktgen can't stream a pcap larger than hugepage RAM (it loads the whole file into mbufs), so
-the whole trace needs a **streaming** driver. **`graph_replay.c`** does the whole file in one
+pktgen can't stream a pcap larger than hugepage RAM (loads the whole file into mbufs), so
+the trace needs a **streaming** driver. **`graph_replay.c`** does the whole file in one
 process: read raw `DLT_RAW` pcap → **pad to 60 B** (CMAC drops runts) → Ethernet-encapsulate →
 TX PF0; drain PF1 and check **every** C2H descriptor live (`drop_count`/`frame_seq`/`version`/
 `REC_FIXED` tag) — so no output pcap is needed for verification. Input is a **path or `-`
@@ -213,14 +213,15 @@ TX PF0; drain PF1 and check **every** C2H descriptor live (`drop_count`/`frame_s
 
 ### Getting past the disk: lz4-in-RAM + multi-queue
 The trace lives on a spinning HDD. Reading it raw (`NQ=1`, straight off `/scratch`) still passes
-drop-free but takes **308.3 s at 3.48 Mpps** — right at the disk's own ceiling (~191 MB/s ÷ ~57 B
-per pcap record ≈ 3.4 Mpps), i.e. **the platter, not the plugin, sets the pace**. Two levers lift that:
-- **Read less from disk.** Keep a **lz4** copy (measured **1.30 GiB/s ≈ 25 Mpps** single-stream
-  decode ceiling here, vs zstd's ~30 Mpps-capping single stream) and serve it **from RAM**
-  (`/dev/shm`) — at speed the decoder pulls > 1 GB/s, far over the HDD, so the file must be
-  RAM-resident. (Decode is *not* the wall — the single reader core caps first, ~18 Mpps.)
-- **Parallelize the encap.** `graph_replay` runs **`NQ` TX-worker lcores** fed by one reader lcore
-  (parses the pipe, round-robins packet refs); a single RX lcore drains the 45× fewer C2H frames.
+drop-free but takes **308.3 s at 3.48 Mpps** — the disk's own ceiling (~191 MB/s ÷ ~57 B per
+record ≈ 3.4 Mpps), i.e. **the platter, not the plugin, sets the pace**. Two levers lift that:
+- **Read less from disk.** Keep an **lz4** copy (measured **1.30 GiB/s ≈ 25 Mpps** single-stream
+  decode ceiling here, vs zstd's ~30 Mpps) and serve it **from RAM** (`/dev/shm`) — at speed the
+  decoder pulls > 1 GB/s, far over the HDD, so the file must be RAM-resident. (Decode is *not*
+  the wall — the single reader core caps first, ~18 Mpps.)
+- **Parallelize the encap.** `graph_replay` runs **`NQ` TX-worker lcores** fed by one reader
+  lcore (parses the pipe, round-robins packet refs); a single RX lcore drains the 45× fewer
+  C2H frames.
 
 ```bash
 cd ~/research/open-nic-graph-plugin/test

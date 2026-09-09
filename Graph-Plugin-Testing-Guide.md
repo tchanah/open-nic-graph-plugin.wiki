@@ -54,6 +54,11 @@ Slot 1 — status descriptor (bytes 16–31):
 
 Records start at byte 32 (record *k* at `32 + 32k`). `K ≤ 45` (full = 1472 B); flushes at 45 records or idle timeout.
 
+> **`graph_v5` adds a second egress mode.** With `MODE = 1` the same descriptor and
+> records ship inside a routable **UDP/IPv4** frame: a 64 B prefix (Eth + IPv4 + UDP
+> + descriptor + pad), records at byte 64, `K ≤ 44`. `MODE = 0` is byte-identical to
+> the layout above. See [Configuration Registers](Configuration-Registers).
+
 ---
 
 ## Part 1: Simulation (cocotb)
@@ -63,15 +68,15 @@ Deps: `sudo apt install iverilog` + `pip3 install --user 'cocotb<2.0' cocotbext-
 cd ~/research/open-nic-graph-plugin/box_250mhz/tb && make    # make clean to reset
 ```
 Runs on **Icarus** (no Vivado) via `sim_models.sv` — behavioral stand-ins for the
-`axis_register_slice` IP + `xpm_cdc_single`. Golden model = `expected_record()`, which mirrors
-the RTL (FloatingEncoder + `REC_FIXED` tag + proto/flags codes) so records are compared byte-exact.
+`axis_register_slice` IP + `xpm_cdc_single`. Golden model = `expected_record()`, mirroring
+the RTL (FloatingEncoder + `REC_FIXED` tag + proto/flags codes) so records compare byte-exact.
 
 **Expect `TESTS=10 PASS=10`:** TX pass-through + 200-pkt aggregation (byte-exact vs golden,
 across idle/backpressure) + ARP/ICMP filtering + the throughput tests below.
 
 ### Throughput / drop-path
-- **`run_test_overflow`** — 2000 min-size pkts at 1 rec/cycle with the C2H sink starved
-  (ready 1-in-16) so the 512-deep FIFO overflows. Asserts conservation
+- **`run_test_overflow`** — 2000 min-size pkts at 1 rec/cycle, C2H sink starved (ready
+  1-in-16) so the 512-deep FIFO overflows. Asserts conservation
   `delivered + drop_count == sent` (exact), `drop_count > 0`, drops-flag set, and delivered
   records are an in-order bit-exact subsequence (no corruption).
 - **`run_test_sustained` ×4** — vs an *ideal* sink, isolates the datapath's own rate
@@ -88,8 +93,8 @@ drains with margin. Only a gap-free min-size flood (harder than the wire) outrun
 drain, and even then `drop_count` stays exact.
 
 > Hardware line-rate testing is [Part 5](#part-5-dpdk-high-rate-load-test-100-gbe) (DPDK).
-> Min-size at line rate is host-feed limited; push it via multiple H2C queues on the real
-> path — not an in-FPGA generator (that bypasses the RX path under test).
+> Min-size at line rate is host-feed limited — push it via multiple H2C queues on the real
+> path, not an in-FPGA generator (that bypasses the RX path under test).
 
 ---
 
@@ -107,7 +112,7 @@ nohup vivado -mode batch -source build.tcl \
 ```
 Bitfile: `build/au250_graph_v3/.../impl_1/open_nic_shell.bit`.
 
-> **Timing:** the v3 build **meets timing** — WNS +0.045 ns, WHS +0.010 ns (cleaner than v2,
+> **Timing:** v3 **meets timing** — WNS +0.045 ns, WHS +0.010 ns (cleaner than v2,
 > which held at −0.18 ns with all violations in stock QDMA). The aligned 256-bit fixed-slot
 > packer adds no plugin critical path.
 
